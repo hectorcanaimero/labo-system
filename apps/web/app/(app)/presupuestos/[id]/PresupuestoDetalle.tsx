@@ -44,7 +44,7 @@ import {
   type PacienteAutocompleteItem,
 } from "@labo/ui/pacientes/PacienteAutocomplete";
 import { formatBs, formatUsd } from "@labo/lib/bs-format";
-import { agruparBloques, claveVisible } from "@labo/lib/presupuesto-lineas";
+import { agruparBloques, claveVisible, examenesDelPaquete } from "@labo/lib/presupuesto-lineas";
 import { toHumanError } from "@labo/lib/error-messages";
 import { formatNumeroPresupuesto } from "@labo/lib/numero-presupuesto";
 import { esFichaIncompleta } from "@labo/lib/schemas/paciente";
@@ -498,7 +498,7 @@ export function PresupuestoDetalle({
                       {(linea.paquete_id ? linea.paquete_nombre : null) ?? linea.grupo_snap ?? linea.nombre_snap}
                       {bloque.length > 1 ? (
                         <span className="block text-[11px] font-normal text-muted-foreground">
-                          {bloque.length} exámenes
+                          {(examenesDelPaquete(bloque) ?? bloque.map((l) => l.nombre_snap)).join(", ")}
                         </span>
                       ) : null}
                     </TableCell>

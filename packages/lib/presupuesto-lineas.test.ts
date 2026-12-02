@@ -8,6 +8,7 @@ import {
   esPaqueteCerrado,
   gananciaPctInicial,
   reconstruirLineaGuardada,
+  examenesDelPaquete,
 } from "./presupuesto-lineas";
 
 describe("esPaqueteCerrado", () => {
@@ -186,5 +187,34 @@ describe("distribuirPrecioBase", () => {
 
   it("reparte parejo si el catálogo suma 0", () => {
     expect(distribuirPrecioBase(1, [0, 0, 0])).toEqual([0.34, 0.33, 0.33]);
+  });
+});
+
+
+describe("examenesDelPaquete: lo que un paquete lista bajo su nombre", () => {
+  const linea = (nombre: string, extra: Record<string, unknown> = {}) => ({
+    nombre_snap: nombre,
+    paquete_id: "p1",
+    grupo_snap: null,
+    ...extra,
+  });
+
+  it("lista cada examen del paquete en orden y sin repetir", () => {
+    expect(examenesDelPaquete([linea("Glicemia"), linea("Urea"), linea("Glicemia")])).toEqual(["Glicemia", "Urea"]);
+  });
+
+  it("de un grupo (p. ej. Hemograma) solo va el título, no sus parámetros", () => {
+    const bloque = [
+      linea("Hemoglobina", { grupo_snap: "Hemograma" }),
+      linea("Hematocrito", { grupo_snap: "Hemograma" }),
+      linea("Urea"),
+    ];
+    expect(examenesDelPaquete(bloque)).toEqual(["Hemograma", "Urea"]);
+  });
+
+  it("un examen suelto o un grupo que no es paquete no lista nada (null)", () => {
+    expect(examenesDelPaquete([{ nombre_snap: "Urea", paquete_id: null, grupo_snap: null }])).toBeNull();
+    expect(examenesDelPaquete([{ nombre_snap: "Hemoglobina", grupo_snap: "Hemograma" }])).toBeNull();
+    expect(examenesDelPaquete([])).toBeNull();
   });
 });

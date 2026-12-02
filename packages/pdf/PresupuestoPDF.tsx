@@ -2,7 +2,12 @@ import { Document, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
 
 import { formatBs, formatUsd } from "@labo/lib/bs-format";
 import { formatNumeroPresupuesto } from "@labo/lib/numero-presupuesto";
-import { agruparBloques, claveVisible, nombresVisibles } from "@labo/lib/presupuesto-lineas";
+import {
+  agruparBloques,
+  claveVisible,
+  examenesDelPaquete,
+  nombresVisibles,
+} from "@labo/lib/presupuesto-lineas";
 
 import { PDFFooter } from "./components/PDFFooter";
 import { PDFHeader } from "./components/PDFHeader";
@@ -227,8 +232,8 @@ export function PresupuestoPDF({ data }: PresupuestoPDFProps) {
   const config = data.config;
   const laboratoryName = config?.nombre.trim() || FALLBACK_LAB_NAME;
   const patientNameText = patientName(data);
-  // Un paquete (cerrado o abierto) o un grupo se imprime como una sola fila
-  // con su nombre y la suma: el cliente no quiere la lista interna.
+  // Un grupo se imprime como una sola fila con su nombre y la suma. Un paquete
+  // (cerrado o abierto) lista sus exámenes sin precio individual y cierra con su total.
   const ordenadas = [...data.lineas].sort((left, right) => left.orden - right.orden);
   const nombres = nombresVisibles(ordenadas, (paqueteId) =>
     ordenadas.find((l) => l.paquete_id === paqueteId)?.paquete_nombre,
@@ -236,6 +241,7 @@ export function PresupuestoPDF({ data }: PresupuestoPDFProps) {
   const lines = agruparBloques(ordenadas, claveVisible).map((bloque, i) => ({
     id: bloque[0]!.id,
     nombre: nombres[i]!,
+    incluye: examenesDelPaquete(bloque),
     precioUsd: bloque.reduce((sum, line) => sum + line.precio_final_snap, 0),
   }));
   const subtotalUsd = lines.reduce((sum, line) => sum + line.precioUsd, 0);
@@ -292,15 +298,47 @@ export function PresupuestoPDF({ data }: PresupuestoPDFProps) {
           </View>
           {lines.length === 0 ? <Text style={styles.empty}>Sin exámenes registrados</Text> : null}
           {lines.map((line, index) => {
-            const zebra = index % 2 === 1 ? styles.rowZebra : {};
-            return (
-              <View key={line.id} wrap={false} style={[styles.row, zebra]}>
-                <Text style={[styles.cell, styles.colNum]}>{index + 1}</Text>
-                <Text style={[styles.cell, styles.colExamen]}>{line.nombre}</Text>
+            const precios = (
+              <>
                 <Text style={[styles.cell, styles.colUsd]}>{formatUsd(line.precioUsd)}</Text>
                 <Text style={[styles.cell, styles.colBs]}>
                   {formatBs(line.precioUsd * data.tasa_bs)}
                 </Text>
+              </>
+            );
+            const zebra = index % 2 === 1 ? styles.rowZebra : {};
+            if (!line.incluye) {
+              return (
+                <View key={line.id} wrap={false} style={[styles.row, zebra]}>
+                  <Text style={[styles.cell, styles.colNum]}>{index + 1}</Text>
+                  <Text style={[styles.cell, styles.colExamen]}>{line.nombre}</Text>
+                  {precios}
+                </View>
+              );
+            }
+            return (
+              <View key={line.id} style={zebra}>
+                <View style={styles.row} wrap={false}>
+                  <Text style={[styles.cell, styles.colNum]}>{index + 1}</Text>
+                  <Text style={[styles.cell, styles.colExamen, { fontFamily: PDF_FONT.bold }]}>
+                    {line.nombre}
+                  </Text>
+                </View>
+                {line.incluye.map((examen) => (
+                  <View key={examen} style={styles.row} wrap={false}>
+                    <Text style={[styles.cell, styles.colNum]} />
+                    <Text style={[styles.cell, styles.colExamen, { color: PDF_COLORS.muted }]}>
+                      {examen}
+                    </Text>
+                  </View>
+                ))}
+                <View style={styles.row} wrap={false}>
+                  <Text style={[styles.cell, styles.colNum]} />
+                  <Text style={[styles.cell, styles.colExamen, { fontFamily: PDF_FONT.bold }]}>
+                    Precio del paquete
+                  </Text>
+                  {precios}
+                </View>
               </View>
             );
           })}

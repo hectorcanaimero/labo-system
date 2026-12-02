@@ -133,6 +133,19 @@ export function nombresVisibles(
 }
 
 /**
+ * Lo que un paquete incluye, para listarlo bajo su nombre en el presupuesto: el título del grupo
+ * (p. ej. Hemograma, sin sus parámetros) o el examen, sin repetir y sin precios. `null` si el
+ * bloque no es un paquete. Solo cambia lo que se muestra: los precios y el total salen de las
+ * líneas, no de esta lista.
+ */
+export function examenesDelPaquete(
+  bloque: ReadonlyArray<LineaBloque & { nombre_snap: string }>,
+): string[] | null {
+  if (!bloque[0]?.paquete_id) return null;
+  return [...new Set(bloque.map((l) => l.grupo_snap ?? l.nombre_snap))];
+}
+
+/**
  * Reparte el precio de un paquete (o grupo) entre sus exámenes en proporción
  * al catálogo, en centavos y sumando exacto.
  *
