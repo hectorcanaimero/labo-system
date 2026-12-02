@@ -89,10 +89,23 @@ describe("mensajes", () => {
     expect(texto).not.toContain("undefined");
   });
 
-  it("el link de WhatsApp Web codifica el mensaje", () => {
-    const link = enlaceWhatsApp("584141234567", mensajeWhatsApp(input));
-    expect(link.startsWith("https://web.whatsapp.com/send?phone=584141234567&text=")).toBe(true);
+  it("celular → wa.me (abre la app) y el mensaje va codificado", () => {
+    const link = enlaceWhatsApp("584141234567", mensajeWhatsApp(input), "movil");
+    expect(link.startsWith("https://wa.me/584141234567?text=")).toBe(true);
+    expect(link).not.toContain("web.whatsapp.com");
     expect(link).not.toContain(" ");
+  });
+
+  it("escritorio → WhatsApp Web (la app de escritorio rompe los emojis)", () => {
+    const link = enlaceWhatsApp("584141234567", mensajeWhatsApp(input), "escritorio");
+    expect(link.startsWith("https://web.whatsapp.com/send?phone=584141234567&text=")).toBe(true);
+    expect(link).not.toContain("wa.me");
+    expect(link).not.toContain(" ");
+  });
+
+  it("sin saber el dispositivo → wa.me, que funciona en todos", () => {
+    expect(enlaceWhatsApp("584141234567", "hola").startsWith("https://wa.me/584141234567?text=")).toBe(true);
+    expect(enlaceWhatsApp("584141234567", "hola", undefined)).toBe("https://wa.me/584141234567?text=hola");
   });
 
   it("el mailto lleva destinatario, asunto y cuerpo, sin '+' por espacios", () => {

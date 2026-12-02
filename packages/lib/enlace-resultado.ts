@@ -7,6 +7,8 @@
  * `@labo/db/repos/enlaces` y el envío en `@labo/lib/server/email`.
  */
 
+import { urlWhatsApp, type Dispositivo } from "./dispositivo";
+
 const ALFABETO = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /** Largo del slug: 10 chars base62 ≈ 59 bits de entropía. */
@@ -115,9 +117,12 @@ export function mensajeWhatsApp(input: MensajeResultadoInput): string {
   );
 }
 
-/** Link a WhatsApp Web (no `wa.me`: la app de escritorio rompe los emojis) listo para abrir con el mensaje precargado. */
-export function enlaceWhatsApp(telefonoNormalizado: string, mensaje: string): string {
-  return `https://web.whatsapp.com/send?phone=${telefonoNormalizado}&text=${encodeURIComponent(mensaje)}`;
+/**
+ * Link de WhatsApp con el mensaje precargado: `wa.me` en el celular (abre la app) y WhatsApp Web en el
+ * escritorio (la app de escritorio rompe los emojis). Sin dispositivo conocido, `wa.me`.
+ */
+export function enlaceWhatsApp(telefonoNormalizado: string, mensaje: string, dispositivo?: Dispositivo): string {
+  return urlWhatsApp(telefonoNormalizado, mensaje, dispositivo);
 }
 
 /**
