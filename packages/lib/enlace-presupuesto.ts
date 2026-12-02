@@ -45,9 +45,9 @@ export function mensajeWhatsApp(input: MensajePresupuestoInput): string {
   );
 }
 
-/** Link a WhatsApp Web (no `wa.me`: la app de escritorio rompe los emojis) listo para abrir con el mensaje precargado. */
+/** Link `wa.me` listo para abrir con el mensaje precargado (abre la app en el celular; en la app de escritorio los emojis pueden romperse). */
 export function enlaceWhatsApp(telefonoNormalizado: string, mensaje: string): string {
-  return `https://web.whatsapp.com/send?phone=${telefonoNormalizado}&text=${encodeURIComponent(mensaje)}`;
+  return `https://wa.me/${telefonoNormalizado}?text=${encodeURIComponent(mensaje)}`;
 }
 
 export function asuntoEmail(laboratorio: string, numero: string): string {

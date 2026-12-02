@@ -34,9 +34,10 @@ describe("mensajes", () => {
     );
   });
 
-  it("el link de WhatsApp Web codifica el mensaje", () => {
+  it("el link wa.me abre la app y codifica el mensaje", () => {
     const link = enlaceWhatsApp("584141234567", mensajeWhatsApp(input));
-    expect(link.startsWith("https://web.whatsapp.com/send?phone=584141234567&text=")).toBe(true);
+    expect(link.startsWith("https://wa.me/584141234567?text=")).toBe(true);
+    expect(link).not.toContain("web.whatsapp.com");
     expect(link).not.toContain(" ");
   });
 
