@@ -483,6 +483,15 @@ export async function setExamenes(
 
   await assertActivo(db, id);
 
+  const actualRes = await db
+    .from("paquetes_examenes")
+    .select("examen_id")
+    .eq("paquete_id", id);
+  if (actualRes.error) throw new Error(`paquetes.setExamenes: ${actualRes.error.message}`);
+  const actualIds = ((actualRes.data ?? []) as Array<{ examen_id: string }>).map(
+    (row) => row.examen_id,
+  );
+
   if (examenIds.length > 0) {
     const activosRes = await db
       .from("examenes")
@@ -492,19 +501,14 @@ export async function setExamenes(
     if (activosRes.error) {
       throw new Error(`paquetes.setExamenes: ${activosRes.error.message}`);
     }
-    if ((activosRes.data?.length ?? 0) !== examenIds.length) {
+    // Un examen desactivado que ya estaba en el paquete no bloquea el guardado
+    // (el editor lo carga y lo reenvía); solo se rechaza agregar uno nuevo
+    // que no existe o está inactivo.
+    const activos = new Set(((activosRes.data ?? []) as Array<{ id: string }>).map((r) => r.id));
+    if (examenIds.some((eid) => !activos.has(eid) && !actualIds.includes(eid))) {
       throw new Error(EXAMEN_NO_ENCONTRADO);
     }
   }
-
-  const actualRes = await db
-    .from("paquetes_examenes")
-    .select("examen_id")
-    .eq("paquete_id", id);
-  if (actualRes.error) throw new Error(`paquetes.setExamenes: ${actualRes.error.message}`);
-  const actualIds = ((actualRes.data ?? []) as Array<{ examen_id: string }>).map(
-    (row) => row.examen_id,
-  );
 
   // Insertar/actualizar primero y borrar lo que sobra después: si el upsert
   // falla, las asociaciones previas siguen intactas — no quedan en cero como
