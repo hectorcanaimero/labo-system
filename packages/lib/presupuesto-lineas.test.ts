@@ -9,6 +9,7 @@ import {
   gananciaPctInicial,
   reconstruirLineaGuardada,
   examenesDelPaquete,
+  moverEnPresupuesto,
 } from "./presupuesto-lineas";
 
 describe("esPaqueteCerrado", () => {
@@ -216,5 +217,46 @@ describe("examenesDelPaquete: lo que un paquete lista bajo su nombre", () => {
     expect(examenesDelPaquete([{ nombre_snap: "Urea", paquete_id: null, grupo_snap: null }])).toBeNull();
     expect(examenesDelPaquete([{ nombre_snap: "Hemoglobina", grupo_snap: "Hemograma" }])).toBeNull();
     expect(examenesDelPaquete([])).toBeNull();
+  });
+});
+
+describe("moverEnPresupuesto: drag and drop del presupuesto", () => {
+  const l = (examen_id: string, extra: Record<string, unknown> = {}) => ({
+    examen_id,
+    paquete_id: null as string | null,
+    grupo_snap: null as string | null,
+    cerrado: false,
+    ...extra,
+  });
+  const ids = (ls: Array<{ examen_id: string }>) => ls.map((x) => x.examen_id);
+  // Suelto "a", paquete cerrado P (grupo Hemograma h1,h2 + sueltos u, c), grupo G (g1,g2), suelto "z".
+  const lineas = [
+    l("a"),
+    l("h1", { paquete_id: "P", cerrado: true, grupo_snap: "Hemograma" }),
+    l("h2", { paquete_id: "P", cerrado: true, grupo_snap: "Hemograma" }),
+    l("u", { paquete_id: "P", cerrado: true }),
+    l("c", { paquete_id: "P", cerrado: true }),
+    l("g1", { grupo_snap: "G" }),
+    l("g2", { grupo_snap: "G" }),
+    l("z"),
+  ];
+
+  it("mueve un paquete entero, con todas sus líneas juntas", () => {
+    expect(ids(moverEnPresupuesto(lineas, "unidad", "h1", "z"))).toEqual(["a", "g1", "g2", "z", "h1", "h2", "u", "c"]);
+  });
+
+  it("mueve un grupo y un suelto entre unidades", () => {
+    expect(ids(moverEnPresupuesto(lineas, "unidad", "g1", "a"))).toEqual(["g1", "g2", "a", "h1", "h2", "u", "c", "z"]);
+    expect(ids(moverEnPresupuesto(lineas, "unidad", "z", "a"))).toEqual(["z", "a", "h1", "h2", "u", "c", "g1", "g2"]);
+  });
+
+  it("reordena dentro del paquete: un examen o un grupo entero, sin salir del paquete", () => {
+    expect(ids(moverEnPresupuesto(lineas, "parte", "c", "h1"))).toEqual(["a", "c", "h1", "h2", "u", "g1", "g2", "z"]);
+    expect(ids(moverEnPresupuesto(lineas, "parte", "h1", "c"))).toEqual(["a", "u", "c", "h1", "h2", "g1", "g2", "z"]);
+  });
+
+  it("no mezcla niveles: una parte no sale de su paquete ni cae en otro", () => {
+    expect(ids(moverEnPresupuesto(lineas, "parte", "u", "z"))).toEqual(ids(lineas));
+    expect(ids(moverEnPresupuesto(lineas, "unidad", "u", "a"))).toEqual(ids(lineas));
   });
 });
