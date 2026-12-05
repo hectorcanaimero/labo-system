@@ -29,6 +29,7 @@ export default async function PaqueteDetailPage({ params }: { params: { id: stri
     precio_calculado: paquete.precio_calculado,
     examenes: paquete.examenes,
     titulos: paquete.titulos,
+    paquetes: paquete.paquetes,
   };
   return <PaqueteBuilder initialData={initialData} canEdit={user.role === "admin"} />;
 }

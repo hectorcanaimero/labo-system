@@ -4,6 +4,7 @@ import {
   delete as deletePaquete,
   EXAMEN_NO_ENCONTRADO,
   getById,
+  PAQUETE_ANIDADO_INVALIDO,
   PAQUETE_DUPLICADO,
   PAQUETE_NO_ENCONTRADO,
   setContenido,
@@ -44,6 +45,7 @@ function toStatus(error: unknown): { status: number; error: string } {
     case PAQUETE_DUPLICADO:
       return { status: 409, error: code };
     case "VALIDACION_FALLIDA":
+    case PAQUETE_ANIDADO_INVALIDO:
       return { status: 400, error: code };
     default:
       return { status: 500, error: "ERROR_GENERICO" };

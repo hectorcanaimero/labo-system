@@ -13,6 +13,7 @@ import {
   normalizarEmail,
   normalizarTelefonoWhatsApp,
 } from "@labo/lib/enlace-resultado";
+import { detectarDispositivo } from "@labo/lib/dispositivo";
 import { EMAIL_NO_DISPONIBLE, resolveEmailProvider, sendEmail } from "@labo/lib/server/email";
 import { AuthError, getCurrentUser } from "@/lib/server/auth";
 import { getAdminDb } from "@/lib/db-server";
@@ -95,7 +96,11 @@ export async function POST(
       return NextResponse.json({
         canal,
         url,
-        whatsappUrl: enlaceWhatsApp(telefono as string, mensajeWhatsApp(mensaje)),
+        whatsappUrl: enlaceWhatsApp(
+          telefono as string,
+          mensajeWhatsApp(mensaje),
+          detectarDispositivo(request.headers.get("user-agent")),
+        ),
       });
     }
 

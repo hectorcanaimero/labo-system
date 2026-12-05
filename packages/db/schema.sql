@@ -136,6 +136,17 @@ CREATE TABLE IF NOT EXISTS paquetes_titulos (
 
 CREATE INDEX IF NOT EXISTS paquetes_titulos_by_paquete ON paquetes_titulos (paquete_id, orden);
 
+-- Paquetes incluidos por referencia en otro paquete (0029), un solo nivel.
+CREATE TABLE IF NOT EXISTS paquetes_paquetes (
+  paquete_id  uuid    NOT NULL REFERENCES paquetes (id) ON DELETE CASCADE,
+  incluido_id uuid    NOT NULL REFERENCES paquetes (id) ON DELETE CASCADE,
+  orden       integer NOT NULL DEFAULT 0,
+  PRIMARY KEY (paquete_id, incluido_id),
+  CONSTRAINT paquetes_paquetes_no_si_mismo CHECK (paquete_id <> incluido_id)
+);
+
+CREATE INDEX IF NOT EXISTS paquetes_paquetes_by_paquete ON paquetes_paquetes (paquete_id, orden);
+
 -- ─────────────────────────────────────────────────────────────────────────────
 -- Presupuestos
 --   ADR-05: XOR paciente_id vs paciente_nombre_libre.
