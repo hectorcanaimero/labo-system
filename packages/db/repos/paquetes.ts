@@ -6,6 +6,8 @@ export const PAQUETE_DUPLICADO = "PAQUETE_DUPLICADO";
 export const PAQUETE_NO_ENCONTRADO = "PAQUETE_NO_ENCONTRADO";
 export const EXAMEN_NO_ENCONTRADO = "EXAMEN_NO_ENCONTRADO";
 export const TITULO_NO_ENCONTRADO = "TITULO_NO_ENCONTRADO";
+/** Un paquete dentro de otro: un solo nivel y nunca dentro de sí mismo (0029). */
+export const PAQUETE_ANIDADO_INVALIDO = "PAQUETE_ANIDADO_INVALIDO";
 
 const VALIDACION_FALLIDA = "VALIDACION_FALLIDA";
 const PAQUETE_UNIQUE_CONSTRAINT = "paquetes_nombre_unique";
@@ -33,6 +35,8 @@ export interface Paquete {
 export interface PaqueteListItem extends Paquete {
   examenes_count: number;
   titulos_count: number;
+  /** Paquetes que incluye (0029): uno que ya tiene paquetes no se puede meter en otro. */
+  paquetes_count: number;
 }
 
 export interface PaqueteExamen {
@@ -55,9 +59,18 @@ export interface PaqueteTitulo {
   examenes_activos_count: number;
 }
 
+/** Paquete incluido en otro por referencia (0029). */
+export interface PaqueteIncluido {
+  id: string;
+  nombre: string;
+  orden: number;
+  precio_base: number;
+}
+
 export interface PaqueteDetail extends Paquete {
   examenes: PaqueteExamen[];
   titulos: PaqueteTitulo[];
+  paquetes: PaqueteIncluido[];
   precio_calculado: number;
 }
 
@@ -135,12 +148,14 @@ export async function list(db: Db): Promise<PaqueteListItem[]> {
 
   const ids = paquetes.map((p) => p.id);
 
-  const [pxRes, ptRes] = await Promise.all([
+  const [pxRes, ptRes, ppRes] = await Promise.all([
     db.from("paquetes_examenes").select("paquete_id").in("paquete_id", ids),
     db.from("paquetes_titulos").select("paquete_id").in("paquete_id", ids),
+    db.from("paquetes_paquetes").select("paquete_id").in("paquete_id", ids),
   ]);
   if (pxRes.error) throw new Error(`paquetes.list examenes: ${pxRes.error.message}`);
   if (ptRes.error) throw new Error(`paquetes.list titulos: ${ptRes.error.message}`);
+  if (ppRes.error) throw new Error(`paquetes.list paquetes: ${ppRes.error.message}`);
 
   const examCount = new Map<string, number>();
   for (const r of (pxRes.data ?? []) as Array<{ paquete_id: string }>) {
@@ -151,10 +166,16 @@ export async function list(db: Db): Promise<PaqueteListItem[]> {
     tituloCount.set(r.paquete_id, (tituloCount.get(r.paquete_id) ?? 0) + 1);
   }
 
+  const paqueteCount = new Map<string, number>();
+  for (const r of (ppRes.data ?? []) as Array<{ paquete_id: string }>) {
+    paqueteCount.set(r.paquete_id, (paqueteCount.get(r.paquete_id) ?? 0) + 1);
+  }
+
   return paquetes.map((p) => ({
     ...toPaquete(p),
     examenes_count: examCount.get(p.id) ?? 0,
     titulos_count: tituloCount.get(p.id) ?? 0,
+    paquetes_count: paqueteCount.get(p.id) ?? 0,
   }));
 }
 
@@ -264,6 +285,35 @@ async function loadPaqueteTitulos(
     .filter((x): x is PaqueteTitulo => x !== null);
 }
 
+/** Paquetes incluidos (0029), activos y en su orden. */
+async function loadPaquetesIncluidos(db: Db, paqueteId: string): Promise<PaqueteIncluido[]> {
+  const linksRes = await db
+    .from("paquetes_paquetes")
+    .select("incluido_id, orden")
+    .eq("paquete_id", paqueteId)
+    .order("orden", { ascending: true });
+  if (linksRes.error) throw new Error(`paquetes.incluidos: ${linksRes.error.message}`);
+  const links = (linksRes.data ?? []) as Array<{ incluido_id: string; orden: number }>;
+  if (links.length === 0) return [];
+
+  const paqRes = await db
+    .from("paquetes")
+    .select("id, nombre, precio_base")
+    .in("id", links.map((l) => l.incluido_id))
+    .eq("activo", true);
+  if (paqRes.error) throw new Error(`paquetes.incluidos: ${paqRes.error.message}`);
+  const byId = new Map(
+    ((paqRes.data ?? []) as Array<{ id: string; nombre: string; precio_base: string | number }>).map(
+      (p) => [p.id, p],
+    ),
+  );
+
+  return links.flatMap((l) => {
+    const p = byId.get(l.incluido_id);
+    return p ? [{ id: p.id, nombre: p.nombre, orden: l.orden, precio_base: Number(p.precio_base) }] : [];
+  });
+}
+
 /**
  * Suma sugerida = suma de precios de exámenes sueltos + suma de exámenes
  * activos de todos los grupos incluidos. Cuenta cada examen una sola vez
@@ -322,6 +372,8 @@ async function computePrecioCalculado(
     seen.add(e.id);
     total += Number(e.precio_usd);
   }
+  // Los paquetes incluidos (0029) suman su precio: son referencia, el de afuera manda.
+  for (const p of await loadPaquetesIncluidos(db, paqueteId)) total += p.precio_base;
   return Number(total.toFixed(2));
 }
 
@@ -335,9 +387,10 @@ export async function getById(db: Db, id: string): Promise<PaqueteDetail | null>
   const paqRow = paqRes.data?.[0] as PaqueteRow | undefined;
   if (!paqRow) return null;
 
-  const [examenes, titulos, precioCalculado] = await Promise.all([
+  const [examenes, titulos, paquetes, precioCalculado] = await Promise.all([
     loadPaqueteExamenes(db, id, false),
     loadPaqueteTitulos(db, id),
+    loadPaquetesIncluidos(db, id),
     computePrecioCalculado(db, id),
   ]);
 
@@ -345,11 +398,17 @@ export async function getById(db: Db, id: string): Promise<PaqueteDetail | null>
     ...toPaquete(paqRow),
     examenes,
     titulos,
+    paquetes,
     precio_calculado: precioCalculado,
   };
 }
 
-export async function getExamenes(db: Db, id: string): Promise<PaqueteExamen[]> {
+export async function getExamenes(
+  db: Db,
+  id: string,
+  /** Uso interno: un paquete incluido se expande sin sus propios incluidos (un nivel). */
+  anidado = false,
+): Promise<PaqueteExamen[]> {
   const paqRes = await db.from("paquetes").select("id").eq("id", id).limit(1);
   if (paqRes.error) throw new Error(`paquetes.getExamenes: ${paqRes.error.message}`);
   if (!paqRes.data?.[0]) throw new Error(PAQUETE_NO_ENCONTRADO);
@@ -357,10 +416,13 @@ export async function getExamenes(db: Db, id: string): Promise<PaqueteExamen[]> 
   // Presupuesto y resultados cargan exámenes: cada grupo incluido se expande
   // a sus exámenes activos en el orden del grupo (`examenes.orden`, 0026),
   // marcados con el nombre del grupo para que el presupuesto lo cotice como
-  // una sola línea. Después, los sueltos. Un examen que está en un grupo y
-  // también suelto aparece una sola vez, dentro del grupo.
-  const [titulos, sueltos] = await Promise.all([
+  // una sola línea. Después, cada paquete incluido (0029) con todos sus
+  // exámenes marcados con el nombre de ese paquete, para que también se vea
+  // como una sola parte. Al final, los sueltos. Un examen repetido aparece una
+  // sola vez, en su primera aparición.
+  const [titulos, incluidos, sueltos] = await Promise.all([
     loadPaqueteTitulos(db, id),
+    anidado ? Promise.resolve([]) : loadPaquetesIncluidos(db, id),
     loadPaqueteExamenes(db, id, true),
   ]);
 
@@ -382,8 +444,16 @@ export async function getExamenes(db: Db, id: string): Promise<PaqueteExamen[]> 
     );
   }
 
+  const deIncluidos = (
+    await Promise.all(
+      incluidos.map(async (p) =>
+        (await getExamenes(db, p.id, true)).map((e) => ({ ...e, grupo: p.nombre })),
+      ),
+    )
+  ).flat();
+
   const vistos = new Set<string>();
-  return [...deGrupos, ...sueltos]
+  return [...deGrupos, ...deIncluidos, ...sueltos]
     .filter((e) => !vistos.has(e.id) && vistos.add(e.id))
     .map((e, idx) => ({ ...e, orden: idx + 1 }));
 }
@@ -562,6 +632,7 @@ export async function setContenido(
   const quierePrecio = Object.prototype.hasOwnProperty.call(body, "precio_base");
   const quiereExamenes = Object.prototype.hasOwnProperty.call(body, "examenIds");
   const quiereTitulos = Object.prototype.hasOwnProperty.call(body, "tituloIds");
+  const quierePaquetes = Object.prototype.hasOwnProperty.call(body, "paqueteIds");
 
   // Validar todo antes de escribir nada: si el body está mal, no se toca la base.
   const parsedPrecio = quierePrecio
@@ -573,6 +644,7 @@ export async function setContenido(
   const precioBase = parsedPrecio?.data.precio_base;
   const examenIds = quiereExamenes ? parseIds(body.examenIds) : null;
   const tituloIds = quiereTitulos ? parseIds(body.tituloIds) : null;
+  const paqueteIds = quierePaquetes ? parseIds(body.paqueteIds) : null;
 
   await assertActivo(db, id);
 
@@ -599,6 +671,11 @@ export async function setContenido(
       deshacer.push(() =>
         setTitulos(db, id, previo.titulos.map((titulo) => titulo.id)),
       );
+    }
+
+    if (paqueteIds) {
+      await setPaquetes(db, id, paqueteIds);
+      deshacer.push(() => setPaquetes(db, id, previo.paquetes.map((p) => p.id)));
     }
   } catch (error) {
     for (const revertir of deshacer.reverse()) {
@@ -675,4 +752,66 @@ export async function setTitulos(
   }
 
   return loadPaqueteTitulos(db, id);
+}
+
+/**
+ * Reemplaza los paquetes incluidos por referencia (0029). Un solo nivel: no se
+ * incluye a sí mismo, no incluye uno que ya tenga paquetes, y si este paquete
+ * ya está dentro de otro no puede incluir paquetes.
+ */
+export async function setPaquetes(
+  db: Db,
+  id: string,
+  paqueteIdsInput: unknown,
+): Promise<PaqueteIncluido[]> {
+  const paqueteIds = parseIds(paqueteIdsInput);
+
+  await assertActivo(db, id);
+
+  if (paqueteIds.length > 0) {
+    if (paqueteIds.includes(id)) throw new Error(PAQUETE_ANIDADO_INVALIDO);
+
+    const [existRes, conIncluidosRes, contenedoresRes] = await Promise.all([
+      db.from("paquetes").select("id").in("id", paqueteIds).eq("activo", true),
+      db.from("paquetes_paquetes").select("paquete_id").in("paquete_id", paqueteIds).limit(1),
+      db.from("paquetes_paquetes").select("paquete_id").eq("incluido_id", id).limit(1),
+    ]);
+    if (existRes.error) throw new Error(`paquetes.setPaquetes: ${existRes.error.message}`);
+    if (conIncluidosRes.error) throw new Error(`paquetes.setPaquetes: ${conIncluidosRes.error.message}`);
+    if (contenedoresRes.error) throw new Error(`paquetes.setPaquetes: ${contenedoresRes.error.message}`);
+    if ((existRes.data?.length ?? 0) !== paqueteIds.length) throw new Error(PAQUETE_NO_ENCONTRADO);
+    if ((conIncluidosRes.data?.length ?? 0) > 0 || (contenedoresRes.data?.length ?? 0) > 0) {
+      throw new Error(PAQUETE_ANIDADO_INVALIDO);
+    }
+  }
+
+  const actualRes = await db
+    .from("paquetes_paquetes")
+    .select("incluido_id")
+    .eq("paquete_id", id);
+  if (actualRes.error) throw new Error(`paquetes.setPaquetes: ${actualRes.error.message}`);
+  const actualIds = ((actualRes.data ?? []) as Array<{ incluido_id: string }>).map(
+    (row) => row.incluido_id,
+  );
+
+  // Igual que setTitulos: upsert primero y borrar lo que sobra después.
+  if (paqueteIds.length > 0) {
+    const upsertRes = await db.from("paquetes_paquetes").upsert(
+      paqueteIds.map((incluidoId, idx) => ({ paquete_id: id, incluido_id: incluidoId, orden: idx + 1 })),
+      { onConflict: "paquete_id,incluido_id" },
+    );
+    if (upsertRes.error) throw new Error(`paquetes.setPaquetes: ${upsertRes.error.message}`);
+  }
+
+  const sobrantes = actualIds.filter((incluidoId) => !paqueteIds.includes(incluidoId));
+  if (sobrantes.length > 0) {
+    const delRes = await db
+      .from("paquetes_paquetes")
+      .delete()
+      .eq("paquete_id", id)
+      .in("incluido_id", sobrantes);
+    if (delRes.error) throw new Error(`paquetes.setPaquetes: ${delRes.error.message}`);
+  }
+
+  return loadPaquetesIncluidos(db, id);
 }
