@@ -26,6 +26,7 @@ import {
   ChevronDown,
   ChevronUp,
   Layers,
+  Package,
   Trash2,
   Wand2,
 } from "lucide-react";
@@ -59,6 +60,14 @@ export interface PackageTituloRef {
   examenes_activos_count: number;
 }
 
+/** Paquete incluido por referencia en este (0029). */
+export interface PaqueteIncluidoRef {
+  id: string;
+  nombre: string;
+  orden: number;
+  precio_base: number;
+}
+
 export interface PaqueteBuilderData {
   id: string;
   nombre: string;
@@ -67,6 +76,15 @@ export interface PaqueteBuilderData {
   precio_calculado: number;
   examenes: PackageExam[];
   titulos: PackageTituloRef[];
+  paquetes: PaqueteIncluidoRef[];
+}
+
+/** Paquete del catálogo que se puede incluir: los que ya tienen paquetes adentro no (un nivel). */
+interface PaqueteCandidato {
+  id: string;
+  nombre: string;
+  precio_base: number;
+  paquetes_count: number;
 }
 
 interface CatalogExam {
@@ -228,6 +246,12 @@ export function PaqueteBuilder({
     initialData.titulos,
   );
 
+  // Paquetes incluidos por referencia (0029) y los que se pueden incluir.
+  const [selectedPaquetes, setSelectedPaquetes] = useState<PaqueteIncluidoRef[]>(
+    initialData.paquetes,
+  );
+  const [candidatos, setCandidatos] = useState<PaqueteCandidato[]>([]);
+
   // Catálogo
   const [catalog, setCatalog] = useState<CatalogExam[]>([]);
   const [titulos, setTitulos] = useState<Titulo[]>([]);
@@ -242,6 +266,11 @@ export function PaqueteBuilder({
 
   useEffect(() => {
     requestJson<Titulo[]>("/api/examenes/titulos").then(setTitulos).catch(() => {});
+    requestJson<PaqueteCandidato[]>("/api/paquetes")
+      .then((items) =>
+        setCandidatos(items.filter((p) => p.id !== initialData.id && p.paquetes_count === 0)),
+      )
+      .catch(() => {});
   }, []);
 
   // Pre-cargar los exámenes de los grupos ya incluidos, para poder calcular
@@ -367,6 +396,18 @@ export function PaqueteBuilder({
     setSelectedTitulos((curr) => curr.filter((t) => t.id !== id));
   }
 
+  function addPaquete(p: PaqueteCandidato): void {
+    setSelectedPaquetes((curr) =>
+      curr.some((x) => x.id === p.id)
+        ? curr
+        : [...curr, { id: p.id, nombre: p.nombre, orden: curr.length + 1, precio_base: Number(p.precio_base) }],
+    );
+  }
+
+  function removePaquete(id: string): void {
+    setSelectedPaquetes((curr) => curr.filter((p) => p.id !== id));
+  }
+
   function removeExam(id: string): void {
     if (canEdit) setItems((current) => current.filter((item) => item.id !== id));
   }
@@ -398,6 +439,7 @@ export function PaqueteBuilder({
           precio_base: pBase,
           examenIds: items.map((item) => item.id),
           tituloIds: selectedTitulos.map((t) => t.id),
+          paqueteIds: selectedPaquetes.map((p) => p.id),
         }),
       });
       setMessage("Paquete guardado.");
@@ -413,6 +455,7 @@ export function PaqueteBuilder({
         setItems(fresh.examenes);
         setPrecioBase(fresh.precio_base.toString());
         setSelectedTitulos(fresh.titulos);
+        setSelectedPaquetes(fresh.paquetes);
       } catch {
         // Best-effort: si el refetch también falla, queda el borrador local
         // y el mensaje de error de arriba.
@@ -445,7 +488,8 @@ export function PaqueteBuilder({
     }
   }
 
-  // Suma sugerida: exámenes sueltos + exámenes activos de grupos incluidos.
+  // Suma sugerida: exámenes sueltos + exámenes activos de grupos incluidos +
+  // precio de cada paquete incluido (referencia: el precio base de este manda).
   // Cuenta cada examen una sola vez (si un suelto está en un grupo, no dobla).
   const sumaSugerida = useMemo(() => {
     const seen = new Set<string>();
@@ -463,8 +507,9 @@ export function PaqueteBuilder({
         total += Number(e.precio_usd);
       }
     }
+    for (const p of selectedPaquetes) total += Number(p.precio_base);
     return Number(total.toFixed(2));
-  }, [items, selectedTitulos, examsByTitulo]);
+  }, [items, selectedTitulos, examsByTitulo, selectedPaquetes]);
 
   const pBaseNum = parseFloat(precioBase) || 0;
   const ahorroMonto = sumaSugerida - pBaseNum;
@@ -718,6 +763,48 @@ export function PaqueteBuilder({
                       Cargando grupos…
                     </p>
                   )}
+                  {candidatos.length > 0 ? (
+                    <>
+                      <div className="border-y border-border bg-muted/30 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Paquetes
+                      </div>
+                      {candidatos.map((p) => {
+                        const incluido = selectedPaquetes.some((x) => x.id === p.id);
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex items-center justify-between gap-2 border-b border-border/70 p-3 last:border-0"
+                          >
+                            <div className="flex min-w-0 items-center gap-2 font-medium">
+                              <Package className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              <span className="truncate">{p.nombre}</span>
+                              {incluido ? (
+                                <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                                  incluido
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="text-xs text-muted-foreground">
+                                {formatUsd(p.precio_base)}
+                              </span>
+                              {canEdit && !incluido ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-xs"
+                                  onClick={() => addPaquete(p)}
+                                >
+                                  <Package className="h-3 w-3" /> Incluir paquete
+                                </Button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -731,8 +818,11 @@ export function PaqueteBuilder({
                 </h2>
                 <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                   {selectedTitulos.length}{" "}
-                  {selectedTitulos.length === 1 ? "grupo" : "grupos"} · {items.length}{" "}
-                  {items.length === 1 ? "suelto" : "sueltos"}
+                  {selectedTitulos.length === 1 ? "grupo" : "grupos"} ·{" "}
+                  {selectedPaquetes.length > 0
+                    ? `${selectedPaquetes.length} ${selectedPaquetes.length === 1 ? "paquete" : "paquetes"} · `
+                    : ""}
+                  {items.length} {items.length === 1 ? "suelto" : "sueltos"}
                 </p>
               </div>
             </div>
@@ -771,8 +861,33 @@ export function PaqueteBuilder({
                 </div>
               ) : null}
 
+              {selectedPaquetes.length > 0 ? (
+                <div>
+                  <div className="bg-primary/5 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-primary/80">
+                    Paquetes incluidos (referencia dinámica)
+                  </div>
+                  {selectedPaquetes.map((p) => (
+                    <div key={p.id} className="flex items-center gap-3 px-4 py-2 hover:bg-muted/20">
+                      <Package className="h-4 w-4 shrink-0 text-primary" />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{p.nombre}</span>
+                      <span className="text-xs text-muted-foreground">{formatUsd(p.precio_base)}</span>
+                      {canEdit ? (
+                        <button
+                          type="button"
+                          onClick={() => removePaquete(p.id)}
+                          aria-label={`Quitar paquete ${p.nombre}`}
+                          className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
               <div>
-                {items.length > 0 || selectedTitulos.length > 0 ? (
+                {items.length > 0 || selectedTitulos.length > 0 || selectedPaquetes.length > 0 ? (
                   <div className="bg-muted/40 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                     Exámenes sueltos
                   </div>
@@ -790,13 +905,13 @@ export function PaqueteBuilder({
                         onRemove={() => removeExam(item.id)}
                       />
                     ))
-                  ) : selectedTitulos.length === 0 ? (
+                  ) : selectedTitulos.length === 0 && selectedPaquetes.length === 0 ? (
                     <p className="p-10 text-center text-sm text-muted-foreground">
-                      Hacé clic en Agregar o incluí un grupo completo
+                      Hacé clic en Agregar o incluí un grupo o un paquete completo
                     </p>
                   ) : (
                     <p className="px-4 py-3 text-xs text-muted-foreground">
-                      Sin exámenes sueltos. El paquete se arma con los grupos incluidos.
+                      Sin exámenes sueltos. El paquete se arma con los grupos y paquetes incluidos.
                     </p>
                   )}
                 </SortableList>

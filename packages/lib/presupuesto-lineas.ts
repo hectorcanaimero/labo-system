@@ -133,6 +133,19 @@ export function nombresVisibles(
 }
 
 /**
+ * Lo que un paquete incluye, para listarlo bajo su nombre en el presupuesto: el título del grupo
+ * (p. ej. Hemograma, sin sus parámetros) o el examen, sin repetir y sin precios. `null` si el
+ * bloque no es un paquete. Solo cambia lo que se muestra: los precios y el total salen de las
+ * líneas, no de esta lista.
+ */
+export function examenesDelPaquete(
+  bloque: ReadonlyArray<LineaBloque & { nombre_snap: string }>,
+): string[] | null {
+  if (!bloque[0]?.paquete_id) return null;
+  return [...new Set(bloque.map((l) => l.grupo_snap ?? l.nombre_snap))];
+}
+
+/**
  * Reparte el precio de un paquete (o grupo) entre sus exámenes en proporción
  * al catálogo, en centavos y sumando exacto.
  *
@@ -152,4 +165,56 @@ export function distribuirPrecioBase(precioBasePaquete: number, preciosCatalogo:
   const exactas = pesos.map((p) => (sumaPesos > 0 ? (totalCents * p) / sumaPesos : totalCents / n));
   const partes = repartirCentavos(exactas, totalCents);
   return partes.map((c) => c / 100);
+}
+
+/**
+ * Lo que se arrastra en el presupuesto: un paquete entero (cerrado o desglosado), un grupo o un
+ * examen suelto. Es el mismo corte que ve el paciente (`claveVisible`), así un paquete nunca
+ * queda partido en el PDF.
+ */
+export function unidadesPresupuesto<T extends LineaBloque>(lineas: readonly T[]): T[][] {
+  return agruparBloques(lineas, claveVisible);
+}
+
+/** Partes de un paquete, una fila cada una: un grupo entero (p. ej. Hemograma) o un examen. */
+export function partesDelPaquete<T extends LineaBloque>(paquete: readonly T[]): T[][] {
+  return agruparBloques(paquete, (l) => (l.grupo_snap ? `g:${l.grupo_snap}` : null));
+}
+
+function mover<T>(items: readonly T[], desde: number, hasta: number): T[] {
+  const copia = [...items];
+  const [item] = copia.splice(desde, 1);
+  copia.splice(hasta, 0, item!);
+  return copia;
+}
+
+/**
+ * Drag and drop del presupuesto. Cada unidad (o parte de un paquete) se identifica por el
+ * `examen_id` de su primera línea, que es único en el presupuesto. Mueve la que empieza en
+ * `desde` al lugar de la que empieza en `hasta`, sin mezclar niveles: una unidad entre unidades,
+ * una parte solo dentro de su propio paquete. Si no se puede, devuelve las líneas sin cambios.
+ */
+export function moverEnPresupuesto<T extends LineaBloque & { examen_id: string }>(
+  lineas: readonly T[],
+  nivel: "unidad" | "parte",
+  desde: string,
+  hasta: string,
+): T[] {
+  const unidades = unidadesPresupuesto(lineas);
+  const inicio = (bloques: T[][], id: string) => bloques.findIndex((b) => b[0]!.examen_id === id);
+
+  if (nivel === "unidad") {
+    const a = inicio(unidades, desde);
+    const b = inicio(unidades, hasta);
+    return a < 0 || b < 0 ? [...lineas] : mover(unidades, a, b).flat();
+  }
+
+  const i = unidades.findIndex((u) => u[0]!.paquete_id && u.some((l) => l.examen_id === desde));
+  if (i < 0) return [...lineas];
+  const partes = partesDelPaquete(unidades[i]!);
+  const a = inicio(partes, desde);
+  const b = inicio(partes, hasta);
+  if (a < 0 || b < 0) return [...lineas];
+  unidades[i] = mover(partes, a, b).flat();
+  return unidades.flat();
 }

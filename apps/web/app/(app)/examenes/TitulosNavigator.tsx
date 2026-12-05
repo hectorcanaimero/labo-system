@@ -1,13 +1,31 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
   Archive,
   ChevronDown,
   ChevronUp,
   FileSpreadsheet,
   FlaskConical,
+  GripVertical,
   Info,
   Loader2,
   MoreHorizontal,
@@ -32,12 +50,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { toHumanError } from '@labo/lib/error-messages';
 import { EmptyState, SkeletonText } from '@labo/ui/feedback';
 import { notifyError, notifySuccess } from '@labo/ui/feedback/toast';
@@ -46,8 +59,8 @@ import { HighlightedText } from '@labo/ui/text/HighlightedText';
 import { ExamenFormDialog } from './ExamenFormDialog';
 import { TituloFormDialog } from './TituloFormDialog';
 
-import { apiFetch } from "@/lib/api-client";
-import { useConfirm } from "@/components/ui/confirm-dialog";
+import { apiFetch } from '@/lib/api-client';
+import { useConfirm } from '@/components/ui/confirm-dialog';
 interface TituloListItem {
   id: string;
   nombre: string;
@@ -128,7 +141,6 @@ async function requestJson<T>(input: RequestInfo | URL, init?: RequestInit): Pro
     cache: 'no-store',
   });
 
-
   if (!response.ok) {
     throw await readApiError(response);
   }
@@ -139,6 +151,45 @@ async function requestJson<T>(input: RequestInfo | URL, init?: RequestInit): Pro
 function nextOrdenFrom(titulos: TituloListItem[]): number {
   const highestOrden = titulos.reduce((current, titulo) => Math.max(current, titulo.orden), 0);
   return highestOrden + 1;
+}
+
+/** Fila de examen que se reordena arrastrando el asa (mouse o teclado: Espacio, flechas, Espacio). */
+function SortableExamenRow({
+  id,
+  nombre,
+  disabled,
+  children,
+}: {
+  id: string;
+  nombre: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    disabled,
+  });
+  return (
+    <TableRow
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={`h-9 ${isDragging ? 'relative z-10 bg-muted shadow-sm' : ''}`}
+    >
+      <TableCell className="py-1.5">
+        <button
+          type="button"
+          aria-label={`Mover ${nombre}`}
+          className="inline-flex h-7 w-7 cursor-grab touch-none items-center justify-center rounded text-muted-foreground hover:bg-muted active:cursor-grabbing disabled:cursor-default disabled:opacity-50"
+          disabled={disabled}
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical className="h-4 w-4" />
+        </button>
+      </TableCell>
+      {children}
+    </TableRow>
+  );
 }
 
 export function TitulosNavigator({ initialTitulos }: TitulosNavigatorProps) {
@@ -163,6 +214,11 @@ export function TitulosNavigator({ initialTitulos }: TitulosNavigatorProps) {
   const [editingExamen, setEditingExamen] = useState<ExamenItem | null>(null);
   const [busyTitleId, setBusyTitleId] = useState<string | null>(null);
   const [busyExamenId, setBusyExamenId] = useState<string | null>(null);
+  // La distancia de activación evita que un click en el asa cuente como arrastre.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
 
   const titulosById = useMemo(
     () =>
@@ -330,19 +386,23 @@ export function TitulosNavigator({ initialTitulos }: TitulosNavigatorProps) {
 
   // El orden dentro del grupo es el que usan presupuesto, resultados e informe
   // cuando el grupo viene de un paquete (p. ej. la hematología, en orden clínico).
-  const handleMoveExamen = async (tituloId: string, examenId: string, direction: -1 | 1) => {
+  // Se pinta el orden nuevo al soltar y se guarda de una vez; si falla, vuelve el anterior.
+  const handleDragEndExamen = async (tituloId: string, { active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
     const items = examensByTitulo[tituloId]?.items ?? [];
-    const currentIndex = items.findIndex((examen) => examen.id === examenId);
-    const targetIndex = currentIndex + direction;
-    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= items.length) {
-      return;
-    }
+    const from = items.findIndex((examen) => examen.id === active.id);
+    const to = items.findIndex((examen) => examen.id === over.id);
+    if (from < 0 || to < 0) return;
 
-    const reordered = [...items];
-    const [current] = reordered.splice(currentIndex, 1);
-    reordered.splice(targetIndex, 0, current);
+    const reordered = arrayMove(items, from, to);
+    const setItems = (next: ExamenItem[]) =>
+      setExamensByTitulo((state) => ({
+        ...state,
+        [tituloId]: { status: 'success', items: next, errorMessage: null },
+      }));
 
-    setBusyExamenId(examenId);
+    setItems(reordered);
+    setBusyExamenId(String(active.id));
     setPageError(null);
     try {
       await requestJson<{ orderedIds: string[] }>('/api/examenes', {
@@ -353,11 +413,8 @@ export function TitulosNavigator({ initialTitulos }: TitulosNavigatorProps) {
           orderedIds: reordered.map((examen) => examen.id),
         }),
       });
-      setExamensByTitulo((state) => ({
-        ...state,
-        [tituloId]: { status: 'success', items: reordered, errorMessage: null },
-      }));
     } catch (error) {
+      setItems(items);
       setPageError(toHumanError(error));
     } finally {
       setBusyExamenId(null);
@@ -367,7 +424,8 @@ export function TitulosNavigator({ initialTitulos }: TitulosNavigatorProps) {
   const handleDeleteTitulo = async (titulo: TituloListItem) => {
     const confirmed = await confirm({
       title: `¿Archivar el grupo "${titulo.nombre}"?`,
-      description: 'Dejará de aparecer en el catálogo. Si tiene exámenes activos, archívalos primero.',
+      description:
+        'Dejará de aparecer en el catálogo. Si tiene exámenes activos, archívalos primero.',
       confirmLabel: 'Archivar',
     });
     if (!confirmed) {
@@ -731,138 +789,125 @@ export function TitulosNavigator({ initialTitulos }: TitulosNavigatorProps) {
                     {examenesState.items.length > 0 ? (
                       <TooltipProvider delayDuration={200}>
                         <div className="rounded-md border border-border overflow-hidden">
-                          <Table>
-                            <TableHeader>
-                              <TableRow className="bg-muted/40 hover:bg-muted/40">
-                                <TableHead className="h-9 w-16 py-1.5">
-                                  <span className="sr-only">Orden</span>
-                                </TableHead>
-                                <TableHead className="h-9 py-1.5">Nombre</TableHead>
-                                <TableHead className="h-9 py-1.5">Tipo</TableHead>
-                                <TableHead className="h-9 py-1.5">Método</TableHead>
-                                <TableHead className="h-9 py-1.5">Unidad</TableHead>
-                                <TableHead className="h-9 py-1.5 text-right">Precio</TableHead>
-                                <TableHead className="h-9 py-1.5">Valores normales</TableHead>
-                                <TableHead className="h-9 w-9 py-1.5 text-center">Obs.</TableHead>
-                                <TableHead className="h-9 w-9 py-1.5" />
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {examenesState.items.map((examen, examenIndex) => {
-                                const isBusyExamen = busyExamenId === examen.id;
-                                return (
-                                  <TableRow key={examen.id} className="h-9">
-                                    <TableCell className="py-1.5">
-                                      <div className="flex items-center">
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-7 w-7"
-                                          onClick={() => void handleMoveExamen(titulo.id, examen.id, -1)}
-                                          disabled={examenIndex === 0 || busyExamenId !== null}
-                                          aria-label={`Subir ${examen.nombre}`}
-                                        >
-                                          <ChevronUp className="h-4 w-4" />
-                                        </Button>
-                                        <Button
-                                          type="button"
-                                          variant="ghost"
-                                          size="icon"
-                                          className="h-7 w-7"
-                                          onClick={() => void handleMoveExamen(titulo.id, examen.id, 1)}
-                                          disabled={
-                                            examenIndex === examenesState.items.length - 1 ||
-                                            busyExamenId !== null
-                                          }
-                                          aria-label={`Bajar ${examen.nombre}`}
-                                        >
-                                          <ChevronDown className="h-4 w-4" />
-                                        </Button>
-                                      </div>
-                                    </TableCell>
-                                    <TableCell className="py-1.5 font-medium text-foreground">
-                                      <HighlightedText
-                                        text={examen.nombre}
-                                        term={debouncedSearchTerm}
-                                      />
-                                    </TableCell>
-                                    <TableCell className="py-1.5 text-muted-foreground">
-                                      {examen.tipo_analisis ?? '—'}
-                                    </TableCell>
-                                    <TableCell className="py-1.5 text-muted-foreground">
-                                      {examen.metodo ?? '—'}
-                                    </TableCell>
-                                    <TableCell className="py-1.5 text-muted-foreground">
-                                      {examen.unidad ?? '—'}
-                                    </TableCell>
-                                    <TableCell className="py-1.5 text-right font-mono tabular-nums">
-                                      {formatUsd(examen.precio_usd)}
-                                    </TableCell>
-                                    <TableCell className="max-w-[240px] truncate py-1.5 text-muted-foreground">
-                                      {examen.valores_referencia ?? '—'}
-                                    </TableCell>
-                                    <TableCell className="py-1.5 text-center">
-                                      {examen.observaciones ? (
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <button
-                                              type="button"
-                                              className="inline-flex items-center justify-center text-muted-foreground hover:text-foreground"
-                                              aria-label="Ver observaciones"
-                                            >
-                                              <Info className="h-4 w-4" />
-                                            </button>
-                                          </TooltipTrigger>
-                                          <TooltipContent className="max-w-xs">
-                                            {examen.observaciones}
-                                          </TooltipContent>
-                                        </Tooltip>
-                                      ) : (
-                                        <span className="text-muted-foreground/40">—</span>
-                                      )}
-                                    </TableCell>
-                                    <TableCell className="py-1.5 text-right">
-                                      <DropdownMenu>
-                                        <DropdownMenuTrigger asChild>
-                                          <Button
-                                            type="button"
-                                            variant="ghost"
-                                            size="icon"
-                                            className="h-7 w-7"
-                                            disabled={isBusyExamen}
-                                            aria-label="Acciones"
-                                          >
-                                            {isBusyExamen ? (
-                                              <Loader2 className="h-4 w-4 animate-spin" />
-                                            ) : (
-                                              <MoreHorizontal className="h-4 w-4" />
-                                            )}
-                                          </Button>
-                                        </DropdownMenuTrigger>
-                                        <DropdownMenuContent align="end" className="w-40">
-                                          <DropdownMenuItem
-                                            onClick={() => handleOpenEditExamen(titulo, examen)}
-                                          >
-                                            <PencilLine className="h-4 w-4" />
-                                            Editar
-                                          </DropdownMenuItem>
-                                          <DropdownMenuSeparator />
-                                          <DropdownMenuItem
-                                            className="text-destructive focus:text-destructive"
-                                            onClick={() => void handleDeleteExamen(examen)}
-                                          >
-                                            <Archive className="h-4 w-4" />
-                                            Archivar
-                                          </DropdownMenuItem>
-                                        </DropdownMenuContent>
-                                      </DropdownMenu>
-                                    </TableCell>
-                                  </TableRow>
-                                );
-                              })}
-                            </TableBody>
-                          </Table>
+                          <DndContext
+                            sensors={sensors}
+                            collisionDetection={closestCenter}
+                            onDragEnd={(event) => void handleDragEndExamen(titulo.id, event)}
+                          >
+                            <Table>
+                              <TableHeader>
+                                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                                  <TableHead className="h-9 w-16 py-1.5">
+                                    <span className="sr-only">Orden</span>
+                                  </TableHead>
+                                  <TableHead className="h-9 py-1.5">Nombre</TableHead>
+                                  <TableHead className="h-9 py-1.5">Tipo</TableHead>
+                                  <TableHead className="h-9 py-1.5">Método</TableHead>
+                                  <TableHead className="h-9 py-1.5">Unidad</TableHead>
+                                  <TableHead className="h-9 py-1.5 text-right">Precio</TableHead>
+                                  <TableHead className="h-9 py-1.5">Valores normales</TableHead>
+                                  <TableHead className="h-9 w-9 py-1.5 text-center">Obs.</TableHead>
+                                  <TableHead className="h-9 w-9 py-1.5" />
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                <SortableContext
+                                  items={examenesState.items.map((examen) => examen.id)}
+                                  strategy={verticalListSortingStrategy}
+                                >
+                                  {examenesState.items.map((examen) => {
+                                    const isBusyExamen = busyExamenId === examen.id;
+                                    return (
+                                      <SortableExamenRow
+                                        key={examen.id}
+                                        id={examen.id}
+                                        nombre={examen.nombre}
+                                        disabled={busyExamenId !== null}
+                                      >
+                                        <TableCell className="py-1.5 font-medium text-foreground">
+                                          <HighlightedText
+                                            text={examen.nombre}
+                                            term={debouncedSearchTerm}
+                                          />
+                                        </TableCell>
+                                        <TableCell className="py-1.5 text-muted-foreground">
+                                          {examen.tipo_analisis ?? '—'}
+                                        </TableCell>
+                                        <TableCell className="py-1.5 text-muted-foreground">
+                                          {examen.metodo ?? '—'}
+                                        </TableCell>
+                                        <TableCell className="py-1.5 text-muted-foreground">
+                                          {examen.unidad ?? '—'}
+                                        </TableCell>
+                                        <TableCell className="py-1.5 text-right font-mono tabular-nums">
+                                          {formatUsd(examen.precio_usd)}
+                                        </TableCell>
+                                        <TableCell className="max-w-[240px] truncate py-1.5 text-muted-foreground">
+                                          {examen.valores_referencia ?? '—'}
+                                        </TableCell>
+                                        <TableCell className="py-1.5 text-center">
+                                          {examen.observaciones ? (
+                                            <Tooltip>
+                                              <TooltipTrigger asChild>
+                                                <button
+                                                  type="button"
+                                                  className="inline-flex items-center justify-center text-muted-foreground hover:text-foreground"
+                                                  aria-label="Ver observaciones"
+                                                >
+                                                  <Info className="h-4 w-4" />
+                                                </button>
+                                              </TooltipTrigger>
+                                              <TooltipContent className="max-w-xs">
+                                                {examen.observaciones}
+                                              </TooltipContent>
+                                            </Tooltip>
+                                          ) : (
+                                            <span className="text-muted-foreground/40">—</span>
+                                          )}
+                                        </TableCell>
+                                        <TableCell className="py-1.5 text-right">
+                                          <DropdownMenu>
+                                            <DropdownMenuTrigger asChild>
+                                              <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="icon"
+                                                className="h-7 w-7"
+                                                disabled={isBusyExamen}
+                                                aria-label="Acciones"
+                                              >
+                                                {isBusyExamen ? (
+                                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                                ) : (
+                                                  <MoreHorizontal className="h-4 w-4" />
+                                                )}
+                                              </Button>
+                                            </DropdownMenuTrigger>
+                                            <DropdownMenuContent align="end" className="w-40">
+                                              <DropdownMenuItem
+                                                onClick={() => handleOpenEditExamen(titulo, examen)}
+                                              >
+                                                <PencilLine className="h-4 w-4" />
+                                                Editar
+                                              </DropdownMenuItem>
+                                              <DropdownMenuSeparator />
+                                              <DropdownMenuItem
+                                                className="text-destructive focus:text-destructive"
+                                                onClick={() => void handleDeleteExamen(examen)}
+                                              >
+                                                <Archive className="h-4 w-4" />
+                                                Archivar
+                                              </DropdownMenuItem>
+                                            </DropdownMenuContent>
+                                          </DropdownMenu>
+                                        </TableCell>
+                                      </SortableExamenRow>
+                                    );
+                                  })}
+                                </SortableContext>
+                              </TableBody>
+                            </Table>
+                          </DndContext>
                         </div>
                       </TooltipProvider>
                     ) : null}

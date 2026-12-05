@@ -12,6 +12,8 @@
  * exámenes y total.
  */
 
+import { urlWhatsApp, type Dispositivo } from "./dispositivo";
+
 export interface MensajePresupuestoInput {
   /** Nombre de pila del paciente, para el saludo. */
   paciente: string;
@@ -45,9 +47,12 @@ export function mensajeWhatsApp(input: MensajePresupuestoInput): string {
   );
 }
 
-/** Link a WhatsApp Web (no `wa.me`: la app de escritorio rompe los emojis) listo para abrir con el mensaje precargado. */
-export function enlaceWhatsApp(telefonoNormalizado: string, mensaje: string): string {
-  return `https://web.whatsapp.com/send?phone=${telefonoNormalizado}&text=${encodeURIComponent(mensaje)}`;
+/**
+ * Link de WhatsApp con el mensaje precargado: `wa.me` en el celular (abre la app) y WhatsApp Web en el
+ * escritorio (la app de escritorio rompe los emojis). Sin dispositivo conocido, `wa.me`.
+ */
+export function enlaceWhatsApp(telefonoNormalizado: string, mensaje: string, dispositivo?: Dispositivo): string {
+  return urlWhatsApp(telefonoNormalizado, mensaje, dispositivo);
 }
 
 export function asuntoEmail(laboratorio: string, numero: string): string {

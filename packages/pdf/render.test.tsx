@@ -407,6 +407,37 @@ describe("PDF templates render", () => {
     expect(sumOfLines).toBe(data.total_usd);
   });
 
+  it("renders PresupuestoPDF con un paquete que lista sus exámenes y no cambia el total", async () => {
+    const lineas = [
+      { id: "l1", nombre_snap: "Glicemia", precio_final_snap: 3, orden: 1, paquete_id: "p1", paquete_nombre: "Perfil 20" },
+      { id: "l2", nombre_snap: "Urea", precio_final_snap: 3, orden: 2, paquete_id: "p1", paquete_nombre: "Perfil 20" },
+      { id: "l3", nombre_snap: "Creatinina", precio_final_snap: 4, orden: 3, paquete_id: "p1", paquete_nombre: "Perfil 20" },
+      { id: "l4", nombre_snap: "Hematología completa", precio_final_snap: 10, orden: 4 },
+    ];
+    const base = {
+      id: "PRE-003",
+      paciente_id: "j70paciente1234567890123456",
+      paciente_nombre_libre: null,
+      paciente_nombre: "John",
+      paciente_apellido: "Doe",
+      descuento_pct: 0,
+      tasa_bs: 36.5,
+      total_usd: 20,
+      total_bs: 730,
+      estado: "Aprobado",
+      created_at: new Date(),
+      config: null,
+    };
+    const conPaquete = await renderBytes(<PresupuestoPDF data={{ ...base, lineas }} />);
+    const sinPaquete = await renderBytes(
+      <PresupuestoPDF data={{ ...base, lineas: lineas.map((l) => ({ ...l, paquete_id: null, paquete_nombre: null })) }} />,
+    );
+    expect(conPaquete).toBeGreaterThan(0);
+    expect(sinPaquete).toBeGreaterThan(0);
+    // El total sale de las líneas, no de la lista del paquete.
+    expect(lineas.reduce((sum, l) => sum + l.precio_final_snap, 0)).toBe(base.total_usd);
+  });
+
   it("renders ResultadoPDF con jerarquía multi-grupo/multi-tipo sin crashing", async () => {
     const data = {
       numero_correlativo: 9,

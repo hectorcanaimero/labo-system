@@ -1,17 +1,36 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
   BadgePercent,
+  GripVertical,
   Loader2,
   PackageOpen,
   Save,
   Trash2,
   UserRound,
+  X,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -19,10 +38,12 @@ import { toHumanError } from "@labo/lib/error-messages";
 import { formatBs, formatUsd, roundHalfUp } from "@labo/lib/bs-format";
 import { calcularTotales } from "@labo/lib/calcular-totales";
 import {
-  agruparBloques,
   claveBloque,
+  moverEnPresupuesto,
+  partesDelPaquete,
   reconstruirLineaGuardada,
   distribuirPrecioBase,
+  unidadesPresupuesto,
 } from "@labo/lib/presupuesto-lineas";
 import type { EstadoPresupuesto } from "@labo/lib/schemas/presupuesto";
 import { ExamenAutocomplete } from "@labo/ui/examenes/ExamenAutocomplete";
@@ -130,6 +151,84 @@ function toNumber(value: string): number {
 function hasValue(value: string): boolean {
   return value.trim().length > 0;
 }
+
+/** Asa para arrastrar: lleva `attributes` y `listeners` juntos para que también funcione con el teclado. */
+function Asa({ nombre, ...props }: { nombre: string } & Record<string, unknown>) {
+  return (
+    <button
+      type="button"
+      aria-label={`Mover ${nombre}`}
+      className="cursor-grab touch-none rounded p-1 text-muted-foreground hover:bg-muted"
+      {...props}
+    >
+      <GripVertical className="h-4 w-4" />
+    </button>
+  );
+}
+
+/**
+ * Un paquete, grupo o examen del presupuesto: su propio `<tbody>`, así al arrastrar un paquete
+ * se mueven con él las filas de sus exámenes.
+ */
+function UnidadArrastrable({
+  id,
+  nombre,
+  children,
+}: {
+  id: string;
+  nombre: string;
+  children: (asa: ReactNode) => ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    data: { nivel: "raiz" },
+  });
+  return (
+    <tbody
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={`divide-y divide-border ${isDragging ? "relative z-10 bg-card shadow-lg" : ""}`}
+    >
+      {children(<Asa nombre={nombre} {...attributes} {...listeners} />)}
+    </tbody>
+  );
+}
+
+/** Un grupo o examen dentro de un paquete: se reordena solo dentro de su paquete (`nivel`). */
+function ParteArrastrable({
+  id,
+  nivel,
+  nombre,
+  children,
+}: {
+  id: string;
+  nivel: string;
+  nombre: string;
+  children: (asa: ReactNode) => ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    data: { nivel },
+  });
+  return (
+    <tr
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={isDragging ? "relative z-10 bg-card shadow" : ""}
+    >
+      {children(<Asa nombre={nombre} {...attributes} {...listeners} />)}
+    </tr>
+  );
+}
+
+/** Solo choca con lo del mismo nivel: un paquete entre paquetes, un examen dentro de su paquete. */
+const colisionMismoNivel: CollisionDetection = (args) =>
+  closestCenter({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(
+      (c) => c.data.current?.nivel === args.active.data.current?.nivel,
+    ),
+  });
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await apiFetch(url, {
@@ -553,18 +652,6 @@ export function PresupuestoForm({
     }
   }
 
-  function removeLinea(index: number): void {
-    const linea = lineas[index];
-    if (!linea) return;
-
-    if (linea.cerrado && linea.paquete_id) {
-      setLineas((current) => current.filter((item) => item.paquete_id !== linea.paquete_id));
-      return;
-    }
-
-    setLineas((current) => current.filter((_, currentIndex) => currentIndex !== index));
-  }
-
   // Un bloque de grupo son `size` líneas consecutivas desde `start`.
   function updateBloque(
     start: number,
@@ -594,6 +681,105 @@ export function PresupuestoForm({
     setLineas((current) => current.filter((_, index) => index < start || index >= start + size));
   }
 
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  // Los ids son `u:<examen>` (paquete, grupo o examen) y `s:<examen>` (parte de un paquete),
+  // con el primer examen de cada uno.
+  function onDragEnd({ active, over }: DragEndEvent): void {
+    if (!over || active.id === over.id) return;
+    const nivel = active.data.current?.nivel === "raiz" ? "unidad" : "parte";
+    setLineas((current) =>
+      moverEnPresupuesto(current, nivel, String(active.id).slice(2), String(over.id).slice(2)),
+    );
+  }
+
+  const unidades = unidadesPresupuesto(lineas);
+
+  function sumaBase(start: number, size: number): number {
+    return lineas.slice(start, start + size).reduce((sum, l) => sum + l.precio_base_snap, 0);
+  }
+
+  function precioFinal(start: number, size: number): string {
+    const finales = totals?.lineas?.slice(start, start + size);
+    if (!finales || finales.length !== size) return "—";
+    return formatUsd(finales.reduce((sum, l) => sum + l.precioFinal, 0));
+  }
+
+  function celdaCantidad(start: number, size: number, linea: PresupuestoLineaForm): ReactNode {
+    return (
+      <td className="px-4 py-3">
+        <input
+          type="number"
+          min={1}
+          step={1}
+          defaultValue={linea.cantidad}
+          onChange={(event) => {
+            const cantidad = Math.trunc(Number(event.target.value));
+            if (cantidad >= 1 && cantidad <= 10000) {
+              updateBloque(start, size, () => ({ cantidad }));
+            }
+          }}
+          onBlur={(event) => {
+            event.target.value = String(linea.cantidad);
+          }}
+          aria-label={`Cantidad de ${linea.grupo_snap ?? linea.nombre_snap}`}
+          className="h-9 w-20 rounded-md border border-input bg-background px-2 text-sm"
+        />
+      </td>
+    );
+  }
+
+  /** Precio de un paquete cerrado o un grupo: se reparte entre sus exámenes al salir del campo. */
+  function inputPrecio(start: number, size: number, label: string): ReactNode {
+    const total = sumaBase(start, size);
+    return (
+      <input
+        // Se confirma al salir del campo: repartir en cada tecla pisaría lo que se está escribiendo.
+        key={total.toFixed(2)}
+        type="number"
+        min={0}
+        step="0.01"
+        defaultValue={total.toFixed(2)}
+        onBlur={(event) => setPrecioGrupo(start, size, toNumber(event.target.value))}
+        aria-label={label}
+        className="h-9 w-28 rounded-md border border-input bg-background px-2 text-sm"
+      />
+    );
+  }
+
+  function inputGanancia(start: number, size: number, nombre: string): ReactNode {
+    const valor = lineas[start]?.gananciaPctInput ?? "";
+    const invalida = hasValue(valor) && toNumber(valor) < 0;
+    return (
+      <input
+        type="number"
+        min={0}
+        step="0.01"
+        value={valor}
+        onChange={(event) =>
+          updateBloque(start, size, () => ({ gananciaPctInput: event.target.value }))
+        }
+        placeholder="0"
+        aria-label={`Ganancia % de ${nombre}`}
+        className={`h-9 w-24 rounded-md border bg-background px-2 text-sm ${
+          invalida ? "border-destructive text-destructive" : "border-input"
+        }`}
+      />
+    );
+  }
+
+  function botonQuitar(onClick: () => void, label: string, icono?: "x"): ReactNode {
+    const Icono = icono === "x" ? X : Trash2;
+    return (
+      <Button type="button" variant="ghost" size="sm" onClick={onClick} title={label} aria-label={label}>
+        <Icono className="h-4 w-4" />
+      </Button>
+    );
+  }
+
   function setGananciaPaquete(paqueteId: string, value: string): void {
     setLineas((current) =>
       current.map((linea) =>
@@ -604,9 +790,9 @@ export function PresupuestoForm({
     );
   }
 
-  // Al editar, los nombres de los paquetes cerrados guardados.
+  // Al editar, los nombres de los paquetes guardados (cerrados y desglosados).
   useEffect(() => {
-    if (!initialData?.lineas.some((linea) => linea.cerrado)) return;
+    if (!initialData?.lineas.some((linea) => linea.paquete_id)) return;
     void requestJson<PaqueteResumenItem[]>("/api/paquetes")
       .then((items) =>
         setNombresPaquete((current) => ({
@@ -616,14 +802,6 @@ export function PresupuestoForm({
       )
       .catch(() => {});
   }, [initialData]);
-
-  function updateGananciaLinea(index: number, value: string): void {
-    setLineas((current) =>
-      current.map((linea, currentIndex) =>
-        currentIndex === index ? { ...linea, gananciaPctInput: value } : linea,
-      ),
-    );
-  }
 
   async function submit(): Promise<void> {
     setIntentoGuardar(true);
@@ -1029,226 +1207,226 @@ export function PresupuestoForm({
           </p>
         </div>
 
-        <div className="mt-6 overflow-x-auto rounded-xl border border-border">
-          <table className="min-w-full divide-y divide-border text-sm">
-            <thead className="bg-muted/40 text-left text-muted-foreground">
-              <tr>
-                <th className="px-4 py-3 font-medium">Examen</th>
-                <th className="px-4 py-3 font-medium">Origen</th>
-                <th className="px-4 py-3 font-medium">Cant.</th>
-                <th className="px-4 py-3 font-medium">Precio base USD</th>
-                {mostrarColumnaGanancia ? (
-                  <th className="px-4 py-3 font-medium">Ganancia %</th>
-                ) : null}
-                <th className="px-4 py-3 text-right font-medium">Precio final USD</th>
-                <th className="px-4 py-3 text-right font-medium">Acción</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {lineas.length === 0 ? (
+        <DndContext
+          sensors={sensors}
+          collisionDetection={colisionMismoNivel}
+          onDragEnd={onDragEnd}
+        >
+          <div className="mt-6 overflow-x-auto rounded-xl border border-border">
+            <table className="min-w-full divide-y divide-border text-sm">
+              <thead className="bg-muted/40 text-left text-muted-foreground">
                 <tr>
-                  <td
-                    colSpan={mostrarColumnaGanancia ? 7 : 6}
-                    className="px-4 py-8 text-center text-sm text-muted-foreground"
-                  >
-                    Todavía no agregaste exámenes. Usa el buscador o carga un paquete.
-                  </td>
+                  <th className="px-4 py-3 font-medium">Examen</th>
+                  <th className="px-4 py-3 font-medium">Origen</th>
+                  <th className="px-4 py-3 font-medium">Cant.</th>
+                  <th className="px-4 py-3 font-medium">Precio base USD</th>
+                  {mostrarColumnaGanancia ? (
+                    <th className="px-4 py-3 font-medium">Ganancia %</th>
+                  ) : null}
+                  <th className="px-4 py-3 text-right font-medium">Precio final USD</th>
+                  <th className="px-4 py-3 text-right font-medium">Acción</th>
                 </tr>
-              ) : (
-                agruparBloques(lineas, claveBloque).map((bloque) => {
-                  const index = inicioBloque;
-                  inicioBloque += bloque.length;
-                  const linea = bloque[0]!;
-                  const size = bloque.length;
-                  const celdaCantidad = (
-                    <td className="px-4 py-3">
-                      <input
-                        type="number"
-                        min={1}
-                        step={1}
-                        defaultValue={linea.cantidad}
-                        onChange={(event) => {
-                          const cantidad = Math.trunc(Number(event.target.value));
-                          if (cantidad >= 1 && cantidad <= 10000) {
-                            updateBloque(index, size, () => ({ cantidad }));
-                          }
-                        }}
-                        onBlur={(event) => {
-                          event.target.value = String(linea.cantidad);
-                        }}
-                        aria-label={`Cantidad de ${linea.grupo_snap ?? linea.nombre_snap}`}
-                        className="h-9 w-20 rounded-md border border-input bg-background px-2 text-sm"
-                      />
+              </thead>
+              {lineas.length === 0 ? (
+                <tbody>
+                  <tr>
+                    <td
+                      colSpan={mostrarColumnaGanancia ? 7 : 6}
+                      className="px-4 py-8 text-center text-sm text-muted-foreground"
+                    >
+                      Todavía no agregaste exámenes. Usa el buscador o carga un paquete.
                     </td>
-                  );
-                  // Un paquete cerrado es una sola fila (nombre y precio); un
-                  // grupo también. Las líneas por examen siguen debajo para la orden.
-                  const paqueteCerrado = linea.cerrado && linea.paquete_id;
-                  if (paqueteCerrado || linea.grupo_snap) {
-                    const titulo = paqueteCerrado
-                      ? (nombresPaquete[linea.paquete_id!] ?? "Paquete")
-                      : linea.grupo_snap;
-                    const precioBase = bloque.reduce((sum, l) => sum + l.precio_base_snap, 0);
-                    const finales = totals?.lineas?.slice(index, index + size);
-                    const precioFinal = finales?.reduce((sum, l) => sum + l.precioFinal, 0);
-                    return (
-                      <tr key={`grupo-${linea.examen_id}-${index}`} className={linea.cerrado ? "bg-muted/20" : ""}>
-                        <td className="px-4 py-3 font-medium text-foreground">
-                          {titulo}
-                          {paqueteCerrado ? null : (
-                            <span className="block text-xs font-normal text-muted-foreground">
-                              {bloque.map((l) => l.nombre_snap).join(", ")}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                            <PackageOpen className="h-3 w-3" />
-                            {paqueteCerrado ? "Paquete cerrado" : "Grupo"} · {size}{" "}
-                            {size === 1 ? "examen" : "exámenes"}
-                          </span>
-                        </td>
-                        {celdaCantidad}
-                        <td className="px-4 py-3 font-mono text-muted-foreground">
-                          {linea.cerrado ? (
-                            formatUsd(precioBase)
-                          ) : (
-                            <input
-                              // Se confirma al salir del campo: repartir en cada
-                              // tecla pisaría lo que se está escribiendo.
-                              key={precioBase.toFixed(2)}
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              defaultValue={precioBase.toFixed(2)}
-                              onBlur={(event) =>
-                                setPrecioGrupo(index, size, toNumber(event.target.value))
-                              }
-                              aria-label={`Precio del grupo ${titulo}`}
-                              className="h-9 w-28 rounded-md border border-input bg-background px-2 text-sm"
-                            />
-                          )}
-                        </td>
-                        {mostrarColumnaGanancia ? (
-                          <td className="px-4 py-3">
-                            {linea.cerrado ? (
-                              <span className="text-xs text-muted-foreground">{toNumber(linea.gananciaPctInput)}% (paquete)</span>
-                            ) : (
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
-                                value={linea.gananciaPctInput}
-                                onChange={(event) =>
-                                  updateBloque(index, size, () => ({
-                                    gananciaPctInput: event.target.value,
-                                  }))
-                                }
-                                placeholder="0"
-                                aria-label={`Ganancia % del grupo ${titulo}`}
-                                className="h-9 w-24 rounded-md border border-input bg-background px-2 text-sm"
-                              />
-                            )}
-                          </td>
-                        ) : null}
-                        <td className="px-4 py-3 text-right font-mono text-foreground">
-                          {precioFinal === undefined ? "—" : formatUsd(precioFinal)}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() =>
-                              linea.cerrado ? removeLinea(index) : removeBloque(index, size)
-                            }
-                            title={linea.cerrado ? "Quitar el paquete completo" : `Quitar ${titulo}`}
-                            aria-label={linea.cerrado ? "Quitar el paquete completo" : `Quitar ${titulo}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  }
-                  const gananciaInvalida =
-                    hasValue(linea.gananciaPctInput) && toNumber(linea.gananciaPctInput) < 0;
-                  const precioFinalLinea = totals?.lineas?.[index]?.precioFinal;
+                  </tr>
+                </tbody>
+              ) : (
+                <SortableContext
+                  items={unidades.map((u) => `u:${u[0]!.examen_id}`)}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {unidades.map((unidad) => {
+                    const index = inicioBloque;
+                    inicioBloque += unidad.length;
+                    const linea = unidad[0]!;
+                    const size = unidad.length;
+                    const id = `u:${linea.examen_id}`;
 
-                  return (
-                    <tr key={`${linea.examen_id}-${index}`} className={linea.cerrado ? "bg-muted/20" : ""}>
-                      <td className="px-4 py-3 font-medium text-foreground">
-                        {linea.nombre_snap}
-                      </td>
-                      <td className="px-4 py-3">
-                        {linea.paquete_id ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                            <PackageOpen className="h-3 w-3" />
-                            {linea.cerrado ? "Paquete cerrado" : "Paquete desglosado"}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">Individual</span>
-                        )}
-                      </td>
-                      {celdaCantidad}
-                      <td className="px-4 py-3 font-mono text-muted-foreground">
-                        {formatUsd(linea.precio_base_snap)}
-                      </td>
-                      {mostrarColumnaGanancia ? (
-                        <td className="px-4 py-3">
-                          {linea.cerrado ? (
-                            <span className="text-xs text-muted-foreground">{toNumber(linea.gananciaPctInput)}% (paquete)</span>
-                          ) : (
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              value={linea.gananciaPctInput}
-                              onChange={(event) => updateGananciaLinea(index, event.target.value)}
-                              placeholder="0"
-                              aria-label={`Ganancia % de ${linea.nombre_snap}`}
-                              className={`h-9 w-24 rounded-md border bg-background px-2 text-sm ${
-                                gananciaInvalida
-                                  ? "border-destructive text-destructive"
-                                  : "border-input"
-                              }`}
-                            />
+                    // Paquete (cerrado o desglosado): una fila con su nombre y
+                    // precio, y debajo cada grupo o examen que lo compone, que se
+                    // puede quitar o reordenar dentro del paquete.
+                    if (linea.paquete_id) {
+                      const nombre = nombresPaquete[linea.paquete_id] ?? "Paquete";
+                      const cerrado = linea.cerrado;
+                      const partes = partesDelPaquete(unidad);
+                      let inicioParte = index;
+                      return (
+                        <UnidadArrastrable key={id} id={id} nombre={nombre}>
+                          {(asa) => (
+                            <>
+                              <tr className="bg-muted/20">
+                                <td className="px-4 py-3 font-medium text-foreground">
+                                  <div className="flex items-center gap-2">
+                                    {asa}
+                                    {nombre}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                                    <PackageOpen className="h-3 w-3" />
+                                    {cerrado ? "Paquete cerrado" : "Paquete desglosado"} · {size}{" "}
+                                    {size === 1 ? "examen" : "exámenes"}
+                                  </span>
+                                </td>
+                                {celdaCantidad(index, size, linea)}
+                                <td className="px-4 py-3 font-mono text-muted-foreground">
+                                  {cerrado
+                                    ? inputPrecio(index, size, `Precio del paquete ${nombre}`)
+                                    : formatUsd(sumaBase(index, size))}
+                                </td>
+                                {mostrarColumnaGanancia ? (
+                                  <td className="px-4 py-3">
+                                    {cerrado ? (
+                                      <span className="text-xs text-muted-foreground">
+                                        {toNumber(linea.gananciaPctInput)}% (paquete)
+                                      </span>
+                                    ) : null}
+                                  </td>
+                                ) : null}
+                                <td className="px-4 py-3 text-right font-mono text-foreground">
+                                  {precioFinal(index, size)}
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  {botonQuitar(() => removeBloque(index, size), `Quitar el paquete ${nombre} completo`)}
+                                </td>
+                              </tr>
+                              <SortableContext
+                                items={partes.map((p) => `s:${p[0]!.examen_id}`)}
+                                strategy={verticalListSortingStrategy}
+                              >
+                                {partes.map((parte) => {
+                                  const pIndex = inicioParte;
+                                  inicioParte += parte.length;
+                                  const pLinea = parte[0]!;
+                                  const pSize = parte.length;
+                                  const pNombre = pLinea.grupo_snap ?? pLinea.nombre_snap;
+                                  return (
+                                    <ParteArrastrable
+                                      key={`s:${pLinea.examen_id}`}
+                                      id={`s:${pLinea.examen_id}`}
+                                      nivel={id}
+                                      nombre={pNombre}
+                                    >
+                                      {(asaParte) => (
+                                        <>
+                                          <td className="py-2 pl-10 pr-4 text-foreground">
+                                            <div className="flex items-center gap-2">
+                                              {asaParte}
+                                              <span>
+                                                {pNombre}
+                                                {pLinea.grupo_snap ? (
+                                                  <span className="block text-xs text-muted-foreground">
+                                                    {parte.map((l) => l.nombre_snap).join(", ")}
+                                                  </span>
+                                                ) : null}
+                                              </span>
+                                            </div>
+                                          </td>
+                                          <td className="px-4 py-2 text-xs text-muted-foreground">
+                                            {pLinea.grupo_snap
+                                              ? `Grupo · ${pSize} ${pSize === 1 ? "examen" : "exámenes"}`
+                                              : null}
+                                          </td>
+                                          <td className="px-4 py-2" />
+                                          <td className="px-4 py-2 font-mono text-muted-foreground">
+                                            {!cerrado && pLinea.grupo_snap
+                                              ? inputPrecio(pIndex, pSize, `Precio del grupo ${pNombre}`)
+                                              : formatUsd(sumaBase(pIndex, pSize))}
+                                          </td>
+                                          {mostrarColumnaGanancia ? (
+                                            <td className="px-4 py-2">
+                                              {cerrado ? null : inputGanancia(pIndex, pSize, pNombre)}
+                                            </td>
+                                          ) : null}
+                                          <td className="px-4 py-2 text-right font-mono text-muted-foreground">
+                                            {precioFinal(pIndex, pSize)}
+                                          </td>
+                                          <td className="px-4 py-2 text-right">
+                                            {botonQuitar(
+                                              () => removeBloque(pIndex, pSize),
+                                              `Quitar ${pNombre} del paquete`,
+                                              "x",
+                                            )}
+                                          </td>
+                                        </>
+                                      )}
+                                    </ParteArrastrable>
+                                  );
+                                })}
+                              </SortableContext>
+                            </>
                           )}
-                        </td>
-                      ) : null}
-                      <td className="px-4 py-3 text-right font-mono text-foreground">
-                        {precioFinalLinea === undefined ? "—" : formatUsd(precioFinalLinea)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => removeLinea(index)}
-                          title={
-                            linea.cerrado
-                              ? "Quitar el paquete completo"
-                              : `Quitar ${linea.nombre_snap}`
-                          }
-                          aria-label={
-                            linea.cerrado
-                              ? "Quitar el paquete completo"
-                              : `Quitar ${linea.nombre_snap}`
-                          }
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })
+                        </UnidadArrastrable>
+                      );
+                    }
+
+                    // Grupo suelto (una fila con su precio editable) o examen individual.
+                    const nombre = linea.grupo_snap ?? linea.nombre_snap;
+                    return (
+                      <UnidadArrastrable key={id} id={id} nombre={nombre}>
+                        {(asa) => (
+                          <tr>
+                            <td className="px-4 py-3 font-medium text-foreground">
+                              <div className="flex items-center gap-2">
+                                {asa}
+                                <span>
+                                  {nombre}
+                                  {linea.grupo_snap ? (
+                                    <span className="block text-xs font-normal text-muted-foreground">
+                                      {unidad.map((l) => l.nombre_snap).join(", ")}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              {linea.grupo_snap ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                                  <PackageOpen className="h-3 w-3" />
+                                  Grupo · {size} {size === 1 ? "examen" : "exámenes"}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">Individual</span>
+                              )}
+                            </td>
+                            {celdaCantidad(index, size, linea)}
+                            <td className="px-4 py-3 font-mono text-muted-foreground">
+                              {linea.grupo_snap
+                                ? inputPrecio(index, size, `Precio del grupo ${nombre}`)
+                                : formatUsd(linea.precio_base_snap)}
+                            </td>
+                            {mostrarColumnaGanancia ? (
+                              <td className="px-4 py-3">{inputGanancia(index, size, nombre)}</td>
+                            ) : null}
+                            <td className="px-4 py-3 text-right font-mono text-foreground">
+                              {precioFinal(index, size)}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              {botonQuitar(() => removeBloque(index, size), `Quitar ${nombre}`)}
+                            </td>
+                          </tr>
+                        )}
+                      </UnidadArrastrable>
+                    );
+                  })}
+                </SortableContext>
               )}
-            </tbody>
-          </table>
-        </div>
-        {lineas.some((linea) => linea.cerrado) ? (
+            </table>
+          </div>
+        </DndContext>
+        {lineas.length > 0 ? (
           <p className="mt-2 text-xs text-muted-foreground">
-            Los paquetes cerrados se quitan completos para mantener su precio pactado.
+            Arrastra con <GripVertical className="inline h-3 w-3" /> para cambiar el orden: así sale
+            en el PDF y en los resultados. Si quitas un examen de un paquete cerrado, su parte del
+            precio se descuenta del paquete.
           </p>
         ) : null}
       </section>

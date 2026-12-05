@@ -1,10 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import {
   ArrowLeft,
+  GripVertical,
   Loader2,
   PackagePlus,
   Plus,
@@ -156,6 +173,39 @@ function upsertLineas(
   }
 
   return next;
+}
+
+/**
+ * Fila arrastrable: el orden de la tabla es el que se guarda (`ordenes_examenes.orden`)
+ * y el que sale en el informe dentro de cada grupo.
+ */
+function SortableLineaRow({ id, nombre, children }: { id: string; nombre: string; children: ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <tr
+      ref={setNodeRef}
+      style={{
+        transform: transform ? `translate3d(0, ${transform.y}px, 0)` : undefined,
+        transition,
+      }}
+      className={`align-top ${isDragging ? "relative z-10 bg-muted/60 shadow-sm" : ""}`}
+    >
+      <td className="w-8 py-3 pl-3 pr-0">
+        {/* `attributes` y `listeners` en el asa: arrastre con mouse y reorden por
+            teclado (Espacio, flechas, Espacio). */}
+        <button
+          type="button"
+          aria-label={`Mover ${nombre}`}
+          className="cursor-grab touch-none text-muted-foreground active:cursor-grabbing"
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical className="h-4 w-4" />
+        </button>
+      </td>
+      {children}
+    </tr>
+  );
 }
 
 export function ResultadoForm({ mode, initialData, onSaved, onCancelEdit }: ResultadoFormProps) {
@@ -350,6 +400,22 @@ export function ResultadoForm({ mode, initialData, onSaved, onCancelEdit }: Resu
 
   function removeLinea(index: number): void {
     setLineas((current) => current.filter((_, currentIndex) => currentIndex !== index));
+  }
+
+  // La distancia de activación evita que un click en el asa cuente como arrastre.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  function handleDragEnd(event: DragEndEvent): void {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    setLineas((current) => {
+      const from = current.findIndex((l) => l.examen_id === active.id);
+      const to = current.findIndex((l) => l.examen_id === over.id);
+      return from < 0 || to < 0 ? current : arrayMove(current, from, to);
+    });
   }
 
   async function submit(): Promise<void> {
@@ -619,10 +685,19 @@ export function ResultadoForm({ mode, initialData, onSaved, onCancelEdit }: Resu
           </div>
         </div>
 
-        <div className="mt-6 overflow-x-auto rounded-md border border-border">
+        {lineas.length > 1 ? (
+          <p className="mt-4 text-xs text-muted-foreground">
+            Arrastra desde <GripVertical className="inline h-3 w-3" /> para reordenar: el informe sale en este orden.
+          </p>
+        ) : null}
+        <div className="mt-2 overflow-x-auto rounded-md border border-border">
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <table className="min-w-full divide-y divide-border text-sm">
             <thead className="bg-muted/40 text-left text-muted-foreground">
               <tr>
+                <th className="w-8 py-3 pl-3 pr-0">
+                  <span className="sr-only">Mover</span>
+                </th>
                 <th className="px-4 py-3 font-medium">Examen</th>
                 <th className="px-4 py-3 font-medium">Valor</th>
                 <th className="px-4 py-3 font-medium">Observación</th>
@@ -630,16 +705,17 @@ export function ResultadoForm({ mode, initialData, onSaved, onCancelEdit }: Resu
                 <th className="px-4 py-3 text-right font-medium">Acción</th>
               </tr>
             </thead>
+            <SortableContext items={lineas.map((l) => l.examen_id)} strategy={verticalListSortingStrategy}>
             <tbody className="divide-y divide-border">
               {lineas.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-muted-foreground">
                     Todavía no agregaste exámenes. Usa el buscador o carga un paquete.
                   </td>
                 </tr>
               ) : (
                 lineas.map((linea, index) => (
-                  <tr key={`${linea.examen_id}-${index}`} className="align-top">
+                  <SortableLineaRow key={linea.examen_id} id={linea.examen_id} nombre={linea.nombre_snap}>
                     <td className="px-4 py-3 font-medium text-foreground">{linea.nombre_snap}</td>
                     <td className="px-4 py-3">
                       <textarea
@@ -672,11 +748,13 @@ export function ResultadoForm({ mode, initialData, onSaved, onCancelEdit }: Resu
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </td>
-                  </tr>
+                  </SortableLineaRow>
                 ))
               )}
             </tbody>
+            </SortableContext>
           </table>
+          </DndContext>
         </div>
       </section>
 

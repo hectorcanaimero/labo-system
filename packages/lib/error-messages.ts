@@ -69,6 +69,8 @@ export const DOMAIN_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   RESULTADO_DUPLICADO: "Ya existe un resultado para esa muestra y examen.",
   PAQUETE_NO_ENCONTRADO: "El paquete que buscas ya no existe.",
   PAQUETE_DUPLICADO: "Ya existe un paquete con ese nombre.",
+  PAQUETE_ANIDADO_INVALIDO:
+    "Un paquete solo puede incluir paquetes simples: no a sí mismo, ni uno que ya tenga paquetes adentro, ni si él mismo ya está dentro de otro.",
   PAQUETE_EN_USO:
     "El paquete no se puede eliminar porque tiene presupuestos asociados.",
   EXAMEN_NO_ENCONTRADO: "El examen que buscas ya no existe.",
