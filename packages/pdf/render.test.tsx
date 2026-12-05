@@ -430,7 +430,7 @@ describe("PDF templates render", () => {
     };
     const conPaquete = await renderBytes(<PresupuestoPDF data={{ ...base, lineas }} />);
     const sinPaquete = await renderBytes(
-      <PresupuestoPDF data={{ ...base, lineas: lineas.map(({ paquete_id, paquete_nombre, ...resto }) => resto) }} />,
+      <PresupuestoPDF data={{ ...base, lineas: lineas.map((l) => ({ ...l, paquete_id: null, paquete_nombre: null })) }} />,
     );
     expect(conPaquete).toBeGreaterThan(0);
     expect(sinPaquete).toBeGreaterThan(0);
