@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { Db } from "../sdk";
-import { getExamenes } from "./paquetes";
+import { getExamenes, setExamenes } from "./paquetes";
 
 /** Db falsa: responde por tabla y por la columna del `.in(...)`, si hay. */
 function fakeDb(responder: (table: string, inCol: string | null) => unknown[]) {
   function builder(table: string) {
     let inCol: string | null = null;
     const chain: Record<string, unknown> = {};
-    for (const m of ["select", "eq", "limit", "order"]) chain[m] = () => chain;
+    for (const m of ["select", "eq", "limit", "order", "upsert", "delete"]) chain[m] = () => chain;
     chain.in = (col: string) => {
       inCol = col;
       return chain;
@@ -51,5 +51,23 @@ describe("getExamenes", () => {
       ["s1", null, 4],
     ]);
     expect(out[0]!.precio_usd).toBe(2);
+  });
+});
+
+describe("setExamenes", () => {
+  // Perfil 20: tenía "Uroanálisis" suelto y después se desactivó; el editor lo reenvía al guardar.
+  const db = fakeDb((table, inCol) => {
+    if (table === "paquetes") return [{ id: "p1" }];
+    if (table === "paquetes_examenes") return [{ examen_id: "viejo", orden: 1 }];
+    if (table === "examenes" && inCol === "id") return [{ id: "bun" }]; // solo los activos
+    return [];
+  });
+
+  it("guarda aunque un examen ya vinculado esté desactivado", async () => {
+    await expect(setExamenes(db, "p1", ["viejo", "bun"])).resolves.toBeDefined();
+  });
+
+  it("rechaza agregar un examen inactivo que no estaba en el paquete", async () => {
+    await expect(setExamenes(db, "p1", ["bun", "otro"])).rejects.toThrow("EXAMEN_NO_ENCONTRADO");
   });
 });
